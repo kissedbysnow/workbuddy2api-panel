@@ -8842,18 +8842,39 @@ function ideaCurveSvg(data, colors) {
 /* 方案 C：账号 × 剩余天数矩阵。行是账号、列仍是剩余天数，格子深浅与数字都是
    「该账号在该桶的到期积分」——柱状图混色后看不出「谁在哪天集中到期」，矩阵直接给出。 */
 function ideaMatrixHtml(data, colors) {
-  const rows = data.rows;
-  const maxCell = data.maxCell || 1;
+  // 矩阵不展示 ∞ 列：永不过期余额不进「到期分布」，列全空时只会白占一列宽度。
+  // 去掉后右侧合计、底部合计、格值上限都按剩余天数的有限桶重算，保证表内自洽。
+  const rows = data.rows.filter(r => !r.inf);
+  const accounts = data.accounts.filter(a => a.finTotal > 0);
+  let maxCell = 0;
+  for (const a of accounts) {
+    for (const r of rows) {
+      const v = a.cells.get(r.key) || 0;
+      if (v > maxCell) maxCell = v;
+    }
+  }
+  maxCell = maxCell || 1;
+  // 三套独立热力：矩阵格子按最大格值、右侧合计列按最大账号总额、底部合计行按最大列合计，
+  // 各自用自己的上限归一化，三者互不牵连。
+  // 合计两块改走独立配色：灰阶热力（--heat-gray 随主题变），不再借用账号行色，
+  // 否则右侧合计列会被看成矩阵格子的延续、底部合计行像是某个账号的颜色。
+  const maxRow = Math.max(1, ...accounts.map(a => a.finTotal));
+  const maxCol = Math.max(1, ...rows.map(r => r.credits));
+  const SUM_HEAT = 'var(--heat-gray)';
+  const heat = (color, v, max) => {
+    const ratio = Math.min(1, Math.sqrt(v / max));
+    return 'color-mix(in srgb, ' + color + ' ' + (12 + Math.round(ratio * 60)) + '%, transparent)';
+  };
+  if (!accounts.length) return '<div class="idea-empty">没有会到期的积分</div>';
   const head = '<tr><th class="mx-name">账号</th>' +
     rows.map(r => '<th>' + esc(ideaBucketLabel(r)) + '</th>').join('') +
     '<th class="mx-sum">合计</th></tr>';
-  const body = data.accounts.map(a => {
+  const body = accounts.map(a => {
     const color = colors.get(a.uid) || '#4f8cff';
     const cells = rows.map(row => {
       const v = a.cells.get(row.key) || 0;
       if (!(v > 0)) return '<td class="mx-zero">·</td>';
-      const ratio = Math.min(1, Math.sqrt(v / maxCell));
-      const bg = 'color-mix(in srgb, ' + color + ' ' + (12 + Math.round(ratio * 60)) + '%, transparent)';
+      const bg = heat(color, v, maxCell);
       const segs = a.segs.get(row.key) || [];
       const when = segs.length && segs[0].expiresAt
         ? '最早 ' + pkExpiryDateTime(segs[0].expiresAt).slice(0, 10)
@@ -8865,11 +8886,15 @@ function ideaMatrixHtml(data, colors) {
     }).join('');
     return '<tr data-uid="' + esc(a.uid) + '"><th class="mx-name"><i style="background:' + esc(color) +
       '"></i>' + remarkName(a.uid, esc(a.name)) + '</th>' + cells +
-      '<td class="mx-sum">' + esc(fmtTok(a.total)) + '</td></tr>';
+      '<td class="mx-sum"' + (a.finTotal > 0 ? ' style="background:' + esc(heat(SUM_HEAT, a.finTotal, maxRow)) + '"' : '') +
+      '>' + esc(fmtTok(a.finTotal)) + '</td></tr>';
   }).join('');
   const foot = '<tr><th class="mx-name">合计</th>' +
-    rows.map(r => '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
-    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
+    rows.map(r => r.credits > 0
+      ? '<td style="background:' + esc(heat(SUM_HEAT, r.credits, maxCol)) + ';color:var(--ink)">' +
+        esc(fmtTok(r.credits)) + '</td>'
+      : '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.finiteTotal)) + '</td></tr>';
   return '<div class="idea-mx-wrap"><table class="idea-mx"><thead>' + head + '</thead><tbody>' + body +
     '</tbody><tfoot>' + foot + '</tfoot></table></div>';
 }
