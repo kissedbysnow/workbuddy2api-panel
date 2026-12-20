@@ -9421,35 +9421,31 @@ function ideaBindCard(card) {
 }
 
 /* ideaExpiryBuckets 复用积分构成的逐包口径（pkAccountSegments：账号内按总余额钳制），
-   按「剩余天数」分桶；无到期时间的余额单独归入 ∞ 桶（原图会把它丢掉）。
-   横轴只列数据里真实出现的剩余天数 + 永远存在的 ∞，避免硬编码造成空柱。
+   按「剩余天数」分桶；无到期时间的永不过期余额不进入到期分布，直接跳过。
+   横轴只列数据里真实出现的剩余天数，避免硬编码造成空柱。
    hidden 命中的账号整条剔除（图例筛选）：剔除后再算合计与累计，柱高与纵轴随筛选收敛。 */
 function ideaExpiryBuckets(list, now, hidden) {
   const hide = hidden instanceof Set ? hidden : null;
   const map = new Map();
   let unavailable = 0, total = 0;
-  const add = (inf, days, seg) => {
-    const key = inf ? 'inf' : 'd' + days;
-    let row = map.get(key);
-    if (!row) {
-      row = { key: key, inf: !!inf, days: inf ? null : days, credits: 0, segments: [] };
-      map.set(key, row);
-    }
-    row.credits += seg.amount;
-    row.segments.push(seg);
-    total += seg.amount;
-  };
   for (const a of list || []) {
     if (!a || a.error || !Number.isFinite(Number(a.remain))) { unavailable++; continue; }
     for (const s of pkAccountSegments(a, now)) {
       if (!Number.isFinite(s.amount) || s.amount <= 0) continue;
+      if (s.expiresAt == null) continue;
       if (hide && hide.has(String(s.uid))) continue;
-      add(s.expiresAt == null, s.days, s);
+      const key = 'd' + s.days;
+      let row = map.get(key);
+      if (!row) {
+        row = { key: key, days: s.days, credits: 0, segments: [] };
+        map.set(key, row);
+      }
+      row.credits += s.amount;
+      row.segments.push(s);
+      total += s.amount;
     }
   }
-  const finite = [...map.values()].filter(r => !r.inf).sort((a, b) => a.days - b.days);
-  const infRow = map.get('inf') || { key: 'inf', inf: true, days: null, credits: 0, segments: [] };
-  const rows = finite.concat([infRow]);
+  const rows = [...map.values()].sort((a, b) => a.days - b.days);
   /* 柱内堆叠顺序先按账号分组、再按到期时间：同一账号的色块必须挨在一起，
      否则一根柱里几个账号来回穿插，图例颜色对不上柱子上的一段段颜色
      （截图里第 28 天那根柱就是「深绿-浅蓝-白-粉」交替，看不出谁是谁）。
@@ -9461,20 +9457,18 @@ function ideaExpiryBuckets(list, now, hidden) {
   for (const row of rows) {
     row.segments.sort((a, b) =>
       (weight.get(b.uid) || 0) - (weight.get(a.uid) || 0) ||
-      (a.expiresAt == null ? Infinity : a.expiresAt) - (b.expiresAt == null ? Infinity : b.expiresAt) ||
+      a.expiresAt - b.expiresAt ||
       a.accountName.localeCompare(b.accountName) || a.source.localeCompare(b.source));
   }
   let acc = 0;
-  for (const row of finite) { acc += row.credits; row.cumulative = acc; }
-  infRow.cumulative = acc;
+  for (const row of rows) { acc += row.credits; row.cumulative = acc; }
   // 账号维度：矩阵的行、分账号累计曲线都吃这一份，避免各方案各算一遍导致数字对不上。
   const accMap = new Map();
   for (const row of rows) {
     for (const seg of row.segments) {
       let a = accMap.get(seg.uid);
       if (!a) {
-        a = { uid: seg.uid, name: seg.accountName, total: 0, finTotal: 0, noExpiry: 0,
-          cells: new Map(), segs: new Map() };
+        a = { uid: seg.uid, name: seg.accountName, total: 0, cells: new Map(), segs: new Map() };
         accMap.set(seg.uid, a);
       }
       a.cells.set(row.key, (a.cells.get(row.key) || 0) + seg.amount);
@@ -9482,7 +9476,6 @@ function ideaExpiryBuckets(list, now, hidden) {
       bucketSegs.push(seg);
       a.segs.set(row.key, bucketSegs);
       a.total += seg.amount;
-      if (row.inf) a.noExpiry += seg.amount; else a.finTotal += seg.amount;
     }
   }
   const accounts = [...accMap.values()].sort((x, y) =>
@@ -9492,13 +9485,12 @@ function ideaExpiryBuckets(list, now, hidden) {
     for (const v of a.cells.values()) if (v > maxCell) maxCell = v;
     let run = 0;
     a.cumByRow = rows.map(row => {
-      if (!row.inf) run += (a.cells.get(row.key) || 0);
+      run += (a.cells.get(row.key) || 0);
       return run;
     });
   }
   return {
-    rows: rows, finite: finite, infRow: infRow, total: total,
-    finiteTotal: acc, noExpiry: infRow.credits, unavailable: unavailable,
+    rows: rows, total: total, unavailable: unavailable,
     accounts: accounts, maxCell: maxCell,
   };
 }
@@ -9521,12 +9513,11 @@ function ideaCreditTick(v) {
   if (n >= 1000) return fmtTok(n);
   return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, '');
 }
-function ideaBucketLabel(row) { return row.inf ? '∞' : String(row.days); }
+function ideaBucketLabel(row) { return String(row.days); }
 function ideaBucketCaption(row) {
-  return row.inf ? '永不过期' : row.days === 0 ? '已到期' : '剩余 ' + row.days + ' 天';
+  return row.days === 0 ? '已到期' : '剩余 ' + row.days + ' 天';
 }
 function ideaSegExpiry(seg) {
-  if (seg.expiresAt == null) return '无到期时间（永不过期）';
   return pkExpiryDateTime(seg.expiresAt).slice(0, 16) + '（' + pkExpiryText(seg.expiresAt) + '）';
 }
 /* ideaTipAttrs 把提示内容挂到元素属性上，由 body 上的事件委托渲染成 .idea-tip。
@@ -9542,11 +9533,10 @@ function ideaTipAttrs(title, value, sub, color, list) {
 /* 批次明细：把同一账号同一桶里的积分包逐项列出，按到期时间升序，供 tooltip 展开。 */
 function ideaBatchList(segs) {
   return (segs || []).slice().sort((x, y) =>
-    (x.expiresAt == null ? Infinity : x.expiresAt) - (y.expiresAt == null ? Infinity : y.expiresAt) ||
-    y.amount - x.amount).map(seg => ({
+    x.expiresAt - y.expiresAt || y.amount - x.amount).map(seg => ({
       amount: fmtTok(seg.amount),
       source: seg.source,
-      at: seg.expiresAt ? pkExpiryDateTime(seg.expiresAt).slice(0, 16) : '无到期时间',
+      at: pkExpiryDateTime(seg.expiresAt).slice(0, 16),
     }));
 }
 /* 等宽字体下估算额度列宽：ASCII 记 1ch，中文等全角字符记 2ch。 */
@@ -9617,40 +9607,37 @@ function ideaBarsSvg(data, colors) {
     });
     svg += '<text class="bar-val' + (row.credits > 0 ? ' has' : '') + '" x="' + cx.toFixed(1) + '" y="' +
       Math.max(12, top - 6).toFixed(1) + '" text-anchor="middle">' + esc(fmtTok(row.credits)) + '</text>';
-    svg += '<text class="ax-lb' + (row.inf ? ' xlabel-inf' : '') + '" x="' + cx.toFixed(1) + '" y="' +
+    svg += '<text class="ax-lb" x="' + cx.toFixed(1) + '" y="' +
       (ax.baseY + 18) + '" text-anchor="middle">' + esc(ideaBucketLabel(row)) + '</text>';
     svg += '</g>';
   });
   return ideaChartWrap(W, H, '积分到期分布 · 到期柱', svg);
 }
 
-/* 方案 B：总累计阶梯图。Y = 截至该剩余天数累计将到期的积分（不含 ∞）；
-   ∞ 列停在终值，只说明「有限期积分已全部到期」，不把永不过期余额混进累计。 */
+/* 方案 B：总累计阶梯图。Y = 截至该剩余天数累计将到期的积分。 */
 function ideaCurveSvg(data, colors) {
   const rows = data.rows, n = rows.length;
   const W = Math.max(900, 74 * n + 80), H = 300;
-  const yMax = ideaNiceMax(data.finiteTotal || 0);
+  const yMax = ideaNiceMax(data.total || 0);
   const ax = ideaAxisFrame(W, H, yMax, '累计将到期积分');
   const slot = ax.plotW / n;
   let d = 'M ' + ax.padL + ' ' + ax.baseY.toFixed(1);
   const pts = rows.map((row, i) => {
     const x0 = ax.padL + slot * i, x1 = x0 + slot;
-    const cum = row.inf ? data.finiteTotal : row.cumulative;
-    const y = ax.baseY - (cum / yMax) * ax.plotH;
+    const y = ax.baseY - (row.cumulative / yMax) * ax.plotH;
     d += ' L ' + x0.toFixed(1) + ' ' + y.toFixed(1) + ' L ' + x1.toFixed(1) + ' ' + y.toFixed(1);
-    return { row: row, x: (x0 + x1) / 2, y: y, cum: cum };
+    return { row: row, x: (x0 + x1) / 2, y: y, cum: row.cumulative };
   });
   let svg = ax.svg;
   svg += '<path class="curve-area" d="' + d + ' L ' + (W - ax.padR) + ' ' + ax.baseY.toFixed(1) + ' Z"/>';
   svg += '<path class="curve-line" d="' + d + '"/>';
   pts.forEach(pt => {
     const row = pt.row;
-    svg += '<circle class="curve-dot' + (row.inf ? ' inf' : '') + '" cx="' + pt.x.toFixed(1) + '" cy="' +
+    svg += '<circle class="curve-dot" cx="' + pt.x.toFixed(1) + '" cy="' +
       pt.y.toFixed(1) + '" r="4"' +
       ideaTipAttrs(ideaBucketCaption(row), fmtTok(pt.cum) + ' 积分',
-        row.inf ? '永不过期 ' + fmtTok(data.noExpiry) + ' 积分（不计入累计）'
-          : '本桶新增 ' + fmtTok(row.credits), '') + '/>';
-    svg += '<text class="ax-lb' + (row.inf ? ' xlabel-inf' : '') + '" x="' + pt.x.toFixed(1) + '" y="' +
+        '本桶新增 ' + fmtTok(row.credits), '') + '/>';
+    svg += '<text class="ax-lb" x="' + pt.x.toFixed(1) + '" y="' +
       (ax.baseY + 18) + '" text-anchor="middle">' + esc(ideaBucketLabel(row)) + '</text>';
   });
   // 只标最后一段的累计值：每个点都标会在密集桶里叠成一团。
@@ -9659,20 +9646,14 @@ function ideaCurveSvg(data, colors) {
     svg += '<text class="curve-val" x="' + last.x.toFixed(1) + '" y="' + Math.max(20, last.y - 8).toFixed(1) +
       '" text-anchor="middle">' + esc(fmtTok(last.cum)) + '</text>';
   }
-  if (data.noExpiry > 0) {
-    svg += '<text class="env-note" x="' + (W - ax.padR) + '" y="13" text-anchor="end">∞ 永不过期 ' +
-      esc(fmtTok(data.noExpiry)) + ' 积分（不计入累计）</text>';
-  }
   return ideaChartWrap(W, H, '积分到期分布 · 总累计阶梯图', svg);
 }
 
 /* 方案 C：账号 × 剩余天数矩阵。行是账号、列仍是剩余天数，格子深浅与数字都是
    「该账号在该桶的到期积分」——柱状图混色后看不出「谁在哪天集中到期」，矩阵直接给出。 */
 function ideaMatrixHtml(data, colors) {
-  // 矩阵不展示 ∞ 列：永不过期余额不进「到期分布」，列全空时只会白占一列宽度。
-  // 去掉后右侧合计、底部合计、格值上限都按剩余天数的有限桶重算，保证表内自洽。
-  const rows = data.rows.filter(r => !r.inf);
-  const accounts = data.accounts.filter(a => a.finTotal > 0);
+  const rows = data.rows;
+  const accounts = data.accounts;
   let maxCell = 0;
   for (const a of accounts) {
     for (const r of rows) {
@@ -9685,7 +9666,7 @@ function ideaMatrixHtml(data, colors) {
   // 各自用自己的上限归一化，三者互不牵连。
   // 合计两块改走独立配色：灰阶热力（--heat-gray 随主题变），不再借用账号行色，
   // 否则右侧合计列会被看成矩阵格子的延续、底部合计行像是某个账号的颜色。
-  const maxRow = Math.max(1, ...accounts.map(a => a.finTotal));
+  const maxRow = Math.max(1, ...accounts.map(a => a.total));
   const maxCol = Math.max(1, ...rows.map(r => r.credits));
   const SUM_HEAT = 'var(--heat-gray)';
   const heat = (color, v, max) => {
@@ -9705,8 +9686,12 @@ function ideaMatrixHtml(data, colors) {
       if (!(v > 0)) return '<td class="mx-zero">·</td>';
       const bg = heat(color, v, maxCell);
       const segs = a.segs.get(row.key) || [];
-      const when = segs.length && segs[0].expiresAt
-        ? '最早 ' + pkExpiryDateTime(segs[0].expiresAt).slice(0, 10)
+      let earliest = null;
+      for (const seg of segs) {
+        if (seg.expiresAt != null && (earliest == null || seg.expiresAt < earliest)) earliest = seg.expiresAt;
+      }
+      const when = earliest != null
+        ? '最早 ' + pkExpiryDateTime(earliest).slice(0, 10)
         : '无到期时间';
       return '<td class="mx-cell" style="background:' + esc(bg) + '"' +
         ideaTipAttrs(remarkText(a.uid, a.name), fmtTok(v) + ' 积分',
@@ -9715,15 +9700,15 @@ function ideaMatrixHtml(data, colors) {
     }).join('');
     return '<tr data-uid="' + esc(a.uid) + '"><th class="mx-name"><i style="background:' + esc(color) +
       '"></i>' + remarkName(a.uid, esc(a.name)) + '</th>' + cells +
-      '<td class="mx-sum"' + (a.finTotal > 0 ? ' style="background:' + esc(heat(SUM_HEAT, a.finTotal, maxRow)) + '"' : '') +
-      '>' + esc(fmtTok(a.finTotal)) + '</td></tr>';
+      '<td class="mx-sum"' + (a.total > 0 ? ' style="background:' + esc(heat(SUM_HEAT, a.total, maxRow)) + '"' : '') +
+      '>' + esc(fmtTok(a.total)) + '</td></tr>';
   }).join('');
   const foot = '<tr><th class="mx-name">合计</th>' +
     rows.map(r => r.credits > 0
       ? '<td style="background:' + esc(heat(SUM_HEAT, r.credits, maxCol)) + ';color:var(--ink)">' +
         esc(fmtTok(r.credits)) + '</td>'
       : '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
-    '<td class="mx-sum">' + esc(fmtTok(data.finiteTotal)) + '</td></tr>';
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
   // 累计行：从左到右逐桶累加，最后一列即全部会到期积分之和。
   let run = 0;
   const cum = '<tr class="mx-cum"><th class="mx-name">累计</th>' +
@@ -9731,7 +9716,7 @@ function ideaMatrixHtml(data, colors) {
       run += r.credits;
       return '<td>' + esc(fmtTok(run)) + '</td>';
     }).join('') +
-    '<td class="mx-sum">' + esc(fmtTok(data.finiteTotal)) + '</td></tr>';
+    '<td class="mx-sum">' + esc(fmtTok(data.total)) + '</td></tr>';
   return '<div class="idea-mx-wrap"><table class="idea-mx"><thead>' + head + '</thead><tbody>' + body +
     '</tbody><tfoot>' + foot + cum + '</tfoot></table></div>';
 }
@@ -9741,7 +9726,7 @@ function ideaMatrixHtml(data, colors) {
 function ideaLinesSvg(data, colors) {
   const rows = data.rows, n = rows.length;
   const W = Math.max(900, 74 * n + 130), H = 320;
-  const yMax = ideaNiceMax(Math.max(1, ...data.accounts.map(a => a.finTotal)));
+  const yMax = ideaNiceMax(Math.max(1, ...data.accounts.map(a => a.total)));
   const ax = ideaAxisFrame(W, H, yMax, '分账号累计到期积分');
   const slot = ax.plotW / n;
   let svg = ax.svg;
@@ -9758,20 +9743,19 @@ function ideaLinesSvg(data, colors) {
       d += ' L ' + x1.toFixed(1) + ' ' + y.toFixed(1);
     });
     svg += '<path class="acct-line" data-uid="' + esc(a.uid) + '" d="' + d + '" stroke="' + esc(color) + '"' +
-      ideaTipAttrs(remarkText(a.uid, a.name), '累计到期 ' + fmtTok(a.finTotal) + ' 积分',
-        '永不过期 ' + fmtTok(a.noExpiry) + ' · 悬停圆点看各天数累计', color) + '/>';
+      ideaTipAttrs(remarkText(a.uid, a.name), '累计到期 ' + fmtTok(a.total) + ' 积分',
+        '悬停圆点看各天数累计', color) + '/>';
     rows.forEach((row, i) => {
       const x = ax.padL + slot * (i + 0.5);
       const cum = a.cumByRow[i] || 0;
       const y = ax.baseY - (cum / yMax) * ax.plotH;
-      const inc = row.inf ? 0 : (a.cells.get(row.key) || 0);
+      const inc = a.cells.get(row.key) || 0;
       svg += '<circle class="acct-dot" data-uid="' + esc(a.uid) + '" cx="' + x.toFixed(1) + '" cy="' +
         y.toFixed(1) + '" r="3" stroke="' + esc(color) + '"' +
         ideaTipAttrs(remarkText(a.uid, a.name), '累计 ' + fmtTok(cum) + ' 积分',
-          ideaBucketCaption(row) + (row.inf ? ' · 永不过期 ' + fmtTok(a.noExpiry) : ' · 本桶 +' + fmtTok(inc)),
-          color) + '/>';
+          ideaBucketCaption(row) + ' · 本桶 +' + fmtTok(inc), color) + '/>';
     });
-    tags.push({ y: ax.baseY - (a.finTotal / yMax) * ax.plotH, cum: a.finTotal, color: color, uid: a.uid });
+    tags.push({ y: ax.baseY - (a.total / yMax) * ax.plotH, cum: a.total, color: color, uid: a.uid });
   });
   // 终点标签按 y 排序后逐个下压，避免余额接近的账号标签叠在一起看不清。
   tags.sort((p, q) => p.y - q.y);
@@ -9783,7 +9767,7 @@ function ideaLinesSvg(data, colors) {
       '" fill="' + esc(t.color) + '" data-uid="' + esc(t.uid) + '">' + esc(fmtTok(t.cum)) + '</text>';
   });
   rows.forEach((row, i) => {
-    svg += '<text class="ax-lb' + (row.inf ? ' xlabel-inf' : '') + '" x="' +
+    svg += '<text class="ax-lb" x="' +
       (ax.padL + slot * (i + 0.5)).toFixed(1) + '" y="' + (ax.baseY + 18) +
       '" text-anchor="middle">' + esc(ideaBucketLabel(row)) + '</text>';
   });
@@ -9791,8 +9775,8 @@ function ideaLinesSvg(data, colors) {
 }
 
 function ideaPillsHtml(data) {
-  const in7 = data.finite.filter(r => r.days <= 7).reduce((a, r) => a + r.credits, 0);
-  const in30 = data.finite.filter(r => r.days <= 30).reduce((a, r) => a + r.credits, 0);
+  const in7 = data.rows.filter(r => r.days <= 7).reduce((a, r) => a + r.credits, 0);
+  const in30 = data.rows.filter(r => r.days <= 30).reduce((a, r) => a + r.credits, 0);
   const pills = [
     ['warn', '7 天内到期', in7],
     ['warn', '30 天内到期', in30],
@@ -9813,8 +9797,7 @@ function ideaLegendHtml(allData, colors) {
     return '<button type="button" class="idea-lg' + (off ? ' off' : '') + '" data-lg-uid="' +
       esc(a.uid) + '" aria-pressed="' + (off ? 'false' : 'true') + '"' +
       ideaTipAttrs(remarkText(a.uid, a.name), fmtTok(a.total) + ' 积分',
-        '累计到期 ' + fmtTok(a.finTotal) + ' · 永不过期 ' + fmtTok(a.noExpiry) +
-        ' · 点击' + (off ? '恢复' : '筛除'), color) +
+        '点击' + (off ? '恢复' : '筛除'), color) +
       '><i style="background:' + esc(color) + '"></i><span>' +
       remarkName(a.uid, esc(a.name)) + '</span></button>';
   }).join('');
