@@ -59,3 +59,7 @@ server.exe
 
 # Local build artifacts (local-45/build.sh 的产物，不进仓库)
 /local-45/dist/
+
+# 本地打包脚本与 IDE 运行配置
+/scripts/package.sh
+/.run/

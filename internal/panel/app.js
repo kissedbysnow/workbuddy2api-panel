@@ -9693,9 +9693,11 @@ function ideaMatrixHtml(data, colors) {
     return 'color-mix(in srgb, ' + color + ' ' + (12 + Math.round(ratio * 60)) + '%, transparent)';
   };
   if (!accounts.length) return '<div class="idea-empty">没有会到期的积分</div>';
-  const head = '<tr><th class="mx-name">账号</th>' +
-    rows.map(r => '<th>' + esc(ideaBucketLabel(r)) + '</th>').join('') +
-    '<th class="mx-sum">合计</th></tr>';
+  // 两级表头：分组标题「剩余天数」跨所有天数列，「账号」「合计」各跨两行。
+  const head = '<tr><th class="mx-name" rowspan="2">账号</th>' +
+    '<th class="mx-group" colspan="' + rows.length + '">剩余天数</th>' +
+    '<th class="mx-sum" rowspan="2">合计</th></tr><tr>' +
+    rows.map(r => '<th>' + esc(ideaBucketLabel(r)) + '</th>').join('') + '</tr>';
   const body = accounts.map(a => {
     const color = colors.get(a.uid) || '#4f8cff';
     const cells = rows.map(row => {
@@ -9722,8 +9724,16 @@ function ideaMatrixHtml(data, colors) {
         esc(fmtTok(r.credits)) + '</td>'
       : '<td>' + esc(fmtTok(r.credits)) + '</td>').join('') +
     '<td class="mx-sum">' + esc(fmtTok(data.finiteTotal)) + '</td></tr>';
+  // 累计行：从左到右逐桶累加，最后一列即全部会到期积分之和。
+  let run = 0;
+  const cum = '<tr class="mx-cum"><th class="mx-name">累计</th>' +
+    rows.map(r => {
+      run += r.credits;
+      return '<td>' + esc(fmtTok(run)) + '</td>';
+    }).join('') +
+    '<td class="mx-sum">' + esc(fmtTok(data.finiteTotal)) + '</td></tr>';
   return '<div class="idea-mx-wrap"><table class="idea-mx"><thead>' + head + '</thead><tbody>' + body +
-    '</tbody><tfoot>' + foot + '</tfoot></table></div>';
+    '</tbody><tfoot>' + foot + cum + '</tfoot></table></div>';
 }
 
 /* 方案 D：分账号累计曲线。每个账号一条阶梯，Y = 该账号截至该天数累计到期积分；
