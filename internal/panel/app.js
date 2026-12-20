@@ -9769,7 +9769,6 @@ function ideaPillsHtml(data) {
   const pills = [
     ['warn', '7 天内到期', in7],
     ['warn', '30 天内到期', in30],
-    ['ok', '∞ 永不过期', data.noExpiry],
     ['', '合计积分', data.total],
   ].map(([cls, label, val]) =>
     '<span class="idea-pill' + (cls && val > 0 ? ' ' + cls : '') + '"><span>' + esc(label) +
