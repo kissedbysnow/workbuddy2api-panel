@@ -9950,8 +9950,8 @@ function ideaShowTip(el, ev) {
       if (Array.isArray(items) && items.length) {
         const numW = Math.max(1, ...items.map(it => ideaTextWidth(it.amount)));
         listHtml = '<div class="tip-list" style="--tip-num-w:' + numW + 'ch">' + items.map(it =>
-          '<div class="tip-row"><b>' + esc(it.amount) + '</b><span>' + esc(it.source) +
-          ' · ' + esc(it.at) + '</span></div>').join('') + '</div>';
+          '<div class="tip-row"><b>' + esc(it.amount) + '</b><span class="tip-src">' + esc(it.source) +
+          '</span><span class="tip-at">' + esc(it.at) + '</span></div>').join('') + '</div>';
       }
     } catch (e) { listHtml = ''; }
   }
