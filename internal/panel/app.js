@@ -9531,12 +9531,29 @@ function ideaSegExpiry(seg) {
 }
 /* ideaTipAttrs 把提示内容挂到元素属性上，由 body 上的事件委托渲染成 .idea-tip。
    不用原生 title：它只能给一行文本，且账号 / 金额 / 到期时间挤在一条里读不出来。 */
-function ideaTipAttrs(title, value, sub, color) {
+function ideaTipAttrs(title, value, sub, color, list) {
   let s = ' data-tip-title="' + esc(title) + '"';
   if (value) s += ' data-tip-value="' + esc(value) + '"';
   if (sub) s += ' data-tip-sub="' + esc(sub) + '"';
   if (color) s += ' data-tip-color="' + esc(color) + '"';
+  if (list && list.length) s += ' data-tip-list="' + esc(JSON.stringify(list)) + '"';
   return s;
+}
+/* 批次明细：把同一账号同一桶里的积分包逐项列出，按到期时间升序，供 tooltip 展开。 */
+function ideaBatchList(segs) {
+  return (segs || []).slice().sort((x, y) =>
+    (x.expiresAt == null ? Infinity : x.expiresAt) - (y.expiresAt == null ? Infinity : y.expiresAt) ||
+    y.amount - x.amount).map(seg => ({
+      amount: fmtTok(seg.amount),
+      source: seg.source,
+      at: seg.expiresAt ? pkExpiryDateTime(seg.expiresAt).slice(0, 16) : '无到期时间',
+    }));
+}
+/* 等宽字体下估算额度列宽：ASCII 记 1ch，中文等全角字符记 2ch。 */
+function ideaTextWidth(s) {
+  let n = 0;
+  for (const ch of String(s == null ? '' : s)) n += ch.charCodeAt(0) > 127 ? 2 : 1;
+  return n;
 }
 /* ideaAxisFrame 三个坐标图共用的坐标系：刻度、轴线、两边轴名。
    返回几何量，各图只管画自己的柱 / 线 / 点。 */
@@ -9692,7 +9709,7 @@ function ideaMatrixHtml(data, colors) {
       return '<td class="mx-cell" style="background:' + esc(bg) + '"' +
         ideaTipAttrs(remarkText(a.uid, a.name), fmtTok(v) + ' 积分',
           ideaBucketCaption(row) + ' · ' + when + (segs.length > 1 ? ' · ' + segs.length + ' 个批次' : ''),
-          color) + '>' + esc(fmtTok(v)) + '</td>';
+          color, ideaBatchList(segs)) + '>' + esc(fmtTok(v)) + '</td>';
     }).join('');
     return '<tr data-uid="' + esc(a.uid) + '"><th class="mx-name"><i style="background:' + esc(color) +
       '"></i>' + remarkName(a.uid, esc(a.name)) + '</th>' + cells +
@@ -9915,10 +9932,23 @@ function ideaShowTip(el, ev) {
   const color = el.getAttribute('data-tip-color') || '';
   const val = el.getAttribute('data-tip-value') || '';
   const sub = el.getAttribute('data-tip-sub') || '';
+  let listHtml = '';
+  const rawList = el.getAttribute('data-tip-list') || '';
+  if (rawList) {
+    try {
+      const items = JSON.parse(rawList);
+      if (Array.isArray(items) && items.length) {
+        const numW = Math.max(1, ...items.map(it => ideaTextWidth(it.amount)));
+        listHtml = '<div class="tip-list" style="--tip-num-w:' + numW + 'ch">' + items.map(it =>
+          '<div class="tip-row"><b>' + esc(it.amount) + '</b><span>' + esc(it.source) +
+          ' · ' + esc(it.at) + '</span></div>').join('') + '</div>';
+      }
+    } catch (e) { listHtml = ''; }
+  }
   tip.innerHTML = '<div class="tip-h">' + (color ? '<i style="background:' + esc(color) + '"></i>' : '') +
     esc(el.getAttribute('data-tip-title') || '') + '</div>' +
     (val ? '<div class="tip-v">' + esc(val) + '</div>' : '') +
-    (sub ? '<div class="tip-s">' + esc(sub) + '</div>' : '');
+    (sub ? '<div class="tip-s">' + esc(sub) + '</div>' : '') + listHtml;
   tip.hidden = false;
   ideaMoveTip(ev);
 }
